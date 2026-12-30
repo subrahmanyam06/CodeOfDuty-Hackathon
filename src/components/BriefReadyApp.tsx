@@ -105,13 +105,26 @@ export default function BriefReadyApp() {
   const [activeBriefId, setActiveBriefId] = useState<string | null>(null);
   const [pointFilter, setPointFilter] = useState<'all' | 'confirmed' | 'unclear' | 'missing'>('all');
   const [rightTab, setRightTab] = useState<'brief' | 'checklist' | 'questions'>('brief');
+  const [theme, setTheme] = useState<'light' | 'dark'>('light');
 
   const highlightRefs = useRef<Record<string, HTMLSpanElement | null>>({});
   const workspaceRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     void loadSavedBriefs();
+    const savedTheme = localStorage.getItem('briefready_theme');
+    if (savedTheme === 'dark' || savedTheme === 'light') {
+      setTheme(savedTheme);
+      document.documentElement.setAttribute('data-theme', savedTheme);
+    }
   }, []);
+
+  function toggleTheme() {
+    const next = theme === 'light' ? 'dark' : 'light';
+    setTheme(next);
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem('briefready_theme', next);
+  }
 
   async function loadSavedBriefs() {
     try {
@@ -310,9 +323,23 @@ export default function BriefReadyApp() {
             Turn one messy client request into a verified brief. No proof, no Confirmed.
           </p>
         </div>
-        <p className="privacy-note">
-          Don&apos;t paste personal or confidential details. Free-tier text may be reviewed by Google.
-        </p>
+        <div className="btn-group">
+          <p className="privacy-note">
+            Don&apos;t paste personal or confidential details. Free-tier text may be reviewed by Google.
+          </p>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={toggleTheme}
+            style={{
+              background: 'rgba(255,255,255,0.18)',
+              borderColor: 'rgba(255,255,255,0.35)',
+              color: '#ffffff',
+            }}
+          >
+            {theme === 'light' ? 'Dark theme' : 'Light theme'}
+          </button>
+        </div>
       </header>
 
       <section className="input-section">
