@@ -1,5 +1,7 @@
 # BriefReady
 
+**Live Demo:** https://code-of-duty-hackathon-pgbj.vercel.app
+
 BriefReady turns a messy client request (email, chat message, or notes) into a verified, editable project brief.
 
 **Core rule:** No proof, no `Confirmed`. Code rules decide the labels (`Confirmed`, `Unclear`, `Missing`), never the AI. An AI-extracted point is only accepted if its exact quote exists verbatim in the request.
