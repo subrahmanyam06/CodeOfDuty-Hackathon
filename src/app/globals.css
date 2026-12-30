@@ -105,6 +105,18 @@ body {
   background: rgba(244, 63, 94, 0.1);
 }
 
+[data-theme='dark'] .status-bar {
+  color: #dbeafe;
+  background: rgba(30, 58, 138, 0.45);
+  border-color: rgba(96, 165, 250, 0.45);
+}
+
+[data-theme='dark'] .status-error {
+  color: #fecdd3;
+  background: rgba(159, 18, 57, 0.45);
+  border-color: rgba(251, 113, 133, 0.5);
+}
+
 button,
 input,
 textarea {
