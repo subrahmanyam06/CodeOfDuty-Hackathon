@@ -1,42 +1,16 @@
 import crypto from 'node:crypto';
-import { Pool } from 'pg';
+import { PrismaClient } from '@prisma/client';
 import { AnalysisResult, DeliverableItem, DraftBriefFields } from './types';
 
-let pool: Pool | null = null;
-let schemaReady = false;
+const globalForPrisma = globalThis as unknown as {
+  prisma?: PrismaClient;
+};
 
-function getPool(): Pool | null {
-  const url = process.env.DATABASE_URL?.trim();
-  if (!url) return null;
-
-  if (!pool) {
-    pool = new Pool({
-      connectionString: url,
-      max: 5,
-      connectionTimeoutMillis: 4000,
-    });
+function getPrisma(): PrismaClient {
+  if (!globalForPrisma.prisma) {
+    globalForPrisma.prisma = new PrismaClient();
   }
-  return pool;
-}
-
-async function ensureSchema(db: Pool): Promise<void> {
-  if (schemaReady) return;
-  await db.query(`
-    CREATE TABLE IF NOT EXISTS briefs (
-      id TEXT PRIMARY KEY,
-      session_id TEXT NOT NULL,
-      title TEXT NOT NULL,
-      request_text TEXT NOT NULL,
-      analysis_json JSONB NOT NULL,
-      edited_brief_json JSONB NOT NULL,
-      deliverables_json JSONB NOT NULL,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-    CREATE INDEX IF NOT EXISTS idx_briefs_session_created
-      ON briefs (session_id, created_at DESC);
-  `);
-  schemaReady = true;
+  return globalForPrisma.prisma;
 }
 
 export interface BriefSummaryRow {
@@ -56,29 +30,19 @@ export async function listBriefsForSession(sessionId: string): Promise<{
   briefs: BriefSummaryRow[];
   warning?: string;
 }> {
-  const db = getPool();
-  if (!db) {
-    return {
-      briefs: [],
-      warning: 'Database not configured (DATABASE_URL empty). Analysis works; saving briefs is disabled.',
-    };
-  }
-
   try {
-    await ensureSchema(db);
-    const res = await db.query<{ id: string; title: string; created_at: Date }>(
-      `SELECT id, title, created_at
-       FROM briefs
-       WHERE session_id = $1
-       ORDER BY updated_at DESC
-       LIMIT 30`,
-      [sessionId]
-    );
+    const prisma = getPrisma();
+    const rows = await prisma.brief.findMany({
+      where: { sessionId },
+      orderBy: { updatedAt: 'desc' },
+      take: 30,
+      select: { id: true, title: true, createdAt: true },
+    });
     return {
-      briefs: res.rows.map((r) => ({
+      briefs: rows.map((r) => ({
         id: r.id,
         title: r.title,
-        createdAt: new Date(r.created_at).toISOString(),
+        createdAt: r.createdAt.toISOString(),
       })),
     };
   } catch {
@@ -100,52 +64,44 @@ export async function saveBriefForSession(
     deliverables: DeliverableItem[];
   }
 ): Promise<{ brief?: BriefSummaryRow; warning?: string }> {
-  const db = getPool();
-  if (!db) {
-    return {
-      warning: 'Database not configured (DATABASE_URL empty). Copy the brief to keep it.',
-    };
-  }
-
   try {
-    await ensureSchema(db);
+    const prisma = getPrisma();
     const briefId =
       input.id && /^[a-f0-9-]{8,64}$/i.test(input.id) ? input.id : crypto.randomUUID();
 
-    const res = await db.query<{ id: string; title: string; created_at: Date }>(
-      `INSERT INTO briefs (
-         id, session_id, title, request_text, analysis_json, edited_brief_json, deliverables_json, created_at, updated_at
-       ) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, NOW(), NOW())
-       ON CONFLICT (id) DO UPDATE SET
-         title = EXCLUDED.title,
-         request_text = EXCLUDED.request_text,
-         analysis_json = EXCLUDED.analysis_json,
-         edited_brief_json = EXCLUDED.edited_brief_json,
-         deliverables_json = EXCLUDED.deliverables_json,
-         updated_at = NOW()
-       WHERE briefs.session_id = $2
-       RETURNING id, title, created_at`,
-      [
-        briefId,
-        sessionId,
-        input.title.slice(0, 120),
-        input.requestText,
-        JSON.stringify(input.analysis),
-        JSON.stringify(input.editedBrief),
-        JSON.stringify(input.deliverables),
-      ]
-    );
+    const existing = await prisma.brief.findFirst({
+      where: { id: briefId, sessionId },
+      select: { id: true },
+    });
 
-    if (res.rows.length === 0) {
-      return { warning: 'Could not update brief for this session.' };
-    }
+    const data = {
+      title: input.title.slice(0, 120),
+      requestText: input.requestText,
+      analysisJson: JSON.stringify(input.analysis),
+      editedBriefJson: JSON.stringify(input.editedBrief),
+      deliverablesJson: JSON.stringify(input.deliverables),
+    };
 
-    const row = res.rows[0];
+    const row = existing
+      ? await prisma.brief.update({
+          where: { id: briefId },
+          data,
+          select: { id: true, title: true, createdAt: true },
+        })
+      : await prisma.brief.create({
+          data: {
+            id: briefId,
+            sessionId,
+            ...data,
+          },
+          select: { id: true, title: true, createdAt: true },
+        });
+
     return {
       brief: {
         id: row.id,
         title: row.title,
-        createdAt: new Date(row.created_at).toISOString(),
+        createdAt: row.createdAt.toISOString(),
       },
     };
   } catch {
@@ -159,37 +115,21 @@ export async function getBriefForSession(
   sessionId: string,
   briefId: string
 ): Promise<BriefRecordRow | null> {
-  const db = getPool();
-  if (!db) return null;
-
   try {
-    await ensureSchema(db);
-    const res = await db.query<{
-      id: string;
-      title: string;
-      request_text: string;
-      analysis_json: AnalysisResult;
-      edited_brief_json: DraftBriefFields;
-      deliverables_json: DeliverableItem[];
-      created_at: Date;
-    }>(
-      `SELECT id, title, request_text, analysis_json, edited_brief_json, deliverables_json, created_at
-       FROM briefs
-       WHERE id = $1 AND session_id = $2
-       LIMIT 1`,
-      [briefId, sessionId]
-    );
+    const prisma = getPrisma();
+    const row = await prisma.brief.findFirst({
+      where: { id: briefId, sessionId },
+    });
+    if (!row) return null;
 
-    if (res.rows.length === 0) return null;
-    const row = res.rows[0];
     return {
       id: row.id,
       title: row.title,
-      createdAt: new Date(row.created_at).toISOString(),
-      requestText: row.request_text,
-      analysis: row.analysis_json,
-      editedBrief: row.edited_brief_json,
-      deliverables: row.deliverables_json,
+      createdAt: row.createdAt.toISOString(),
+      requestText: row.requestText,
+      analysis: JSON.parse(row.analysisJson) as AnalysisResult,
+      editedBrief: JSON.parse(row.editedBriefJson) as DraftBriefFields,
+      deliverables: JSON.parse(row.deliverablesJson) as DeliverableItem[],
     };
   } catch {
     return null;
@@ -200,16 +140,12 @@ export async function deleteBriefForSession(
   sessionId: string,
   briefId: string
 ): Promise<boolean> {
-  const db = getPool();
-  if (!db) return false;
-
   try {
-    await ensureSchema(db);
-    const res = await db.query(
-      `DELETE FROM briefs WHERE id = $1 AND session_id = $2`,
-      [briefId, sessionId]
-    );
-    return (res.rowCount ?? 0) > 0;
+    const prisma = getPrisma();
+    const res = await prisma.brief.deleteMany({
+      where: { id: briefId, sessionId },
+    });
+    return res.count > 0;
   } catch {
     return false;
   }
